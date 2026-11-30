@@ -92,15 +92,31 @@ The timetable still lists trips SEPTA has cancelled. Pass the `trip_ids` of `NO_
 
 Live `Vehicle` positions on a bus or trolley route. `direction` matches the catalog's direction names case-insensitively. Empty for subway lines.
 
-### `await client.async_get_station_departures(station, results=5)`
+### `await client.async_get_station_departures(station, results=5, cancelled_trains=None)`
 
 A Regional Rail station's live departure board, as `TrainDeparture`s, `results` per direction. `direction` is `N` or `S` (SEPTA's through-Center-City convention), not inbound/outbound.
 
-### `await client.async_get_next_to_arrive(origin, destination, results=5)`
+### `await client.async_get_next_to_arrive(origin, destination, results=5, cancelled_trains=None)`
 
 The next Regional Rail `Trip`s between two stations, each with one or two `TripLeg`s and the `connection_station` if there's a transfer.
 
 Station arguments are catalog stop names; the client translates them to the legacy names SEPTA's JSON API expects. Station names in the results (`origin`, `connection_station`, ...) are SEPTA's legacy names.
+
+### `cancelled_trains(alerts)`
+
+SEPTA lists cancelled Regional Rail trains as on time. This maps the train numbers that alerts say are cancelled to `None` (the whole train) or the alert's text (part of its run). Pass it as `cancelled_trains` to either rail method: wholly cancelled `TrainDeparture`s and `TripLeg`s come back with `cancelled` set to `True`, partly cancelled ones with `cancelled` left `False` and the alert text in `cancellation_note`.
+
+```python
+now = datetime.now(TIMEZONE)
+alerts = [a for a in await client.async_get_alerts() if a.is_active(now)]
+trips = await client.async_get_next_to_arrive(
+    "Doylestown", "Suburban Station", cancelled_trains=cancelled_trains(alerts)
+)
+```
+
+Filter by `is_active()` first: train numbers repeat daily, so an expired alert would otherwise flag the same train on a later day.
+
+Rail cancellations come either as structured trip alerts or only as alert text ("Inbound train #5319 ... is canceled ..."), and the text match follows SEPTA's current wording. Partial cancellations aren't flagged because the same train really does run on the rest of its route: on 2026-11-30, train 5319 "canceled to Suburban Station" skipped Doylestown to Suburban but ran on to Wawa, so flagging it would have been wrong at Media and Wawa. Show `cancellation_note` so riders at the affected stations still see the warning.
 
 ### Exceptions
 

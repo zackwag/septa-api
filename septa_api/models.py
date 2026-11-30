@@ -99,6 +99,11 @@ class TrainDeparture:
 
     `direction` is `N` or `S` (SEPTA's through-Center-City convention, not
     inbound/outbound). `status` is SEPTA's raw text, e.g. `On Time`, `5 min`.
+
+    `cancelled` and `cancellation_note` come from the `cancelled_trains` passed
+    to `async_get_station_departures()`; SEPTA's board doesn't say. A train
+    cancelled for only part of its run isn't `cancelled`; `cancellation_note`
+    carries the alert text instead.
     """
 
     train_id: str
@@ -116,17 +121,27 @@ class TrainDeparture:
     track_change: str | None
     platform: str | None
     platform_change: str | None
+    cancelled: bool = False
+    cancellation_note: str | None = None
 
 
 @dataclass(frozen=True)
 class TripLeg:
-    """One train in a NextToArrive trip."""
+    """One train in a NextToArrive trip.
+
+    `cancelled` and `cancellation_note` come from the `cancelled_trains` passed
+    to `async_get_next_to_arrive()`; SEPTA lists cancelled trains as on time.
+    A train cancelled for only part of its run isn't `cancelled`;
+    `cancellation_note` carries the alert text instead.
+    """
 
     train_id: str
     line: str
     departs: datetime
     arrives: datetime
     delay_minutes: int | None
+    cancelled: bool = False
+    cancellation_note: str | None = None
 
 
 @dataclass(frozen=True)

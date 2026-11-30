@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -60,6 +60,16 @@ _STATION_NAMES = {
 }
 # Arrivals takes "Wayne" but not "Wayne Station"; NextToArrive is the reverse.
 _NEXT_TO_ARRIVE_NAMES = {**_STATION_NAMES, "Wayne": "Wayne Station"}
+
+# Rail GTFS trip IDs embed the train number after the route: LAN3508_20261019_...
+_RAIL_TRIP_RE = re.compile(r"^[A-Z]+(\d+)_")
+# Only train numbers before "is/are canceled" count, so "Train #1234 replaces
+# canceled train #5678" doesn't flag 1234 and delay notices never match.
+# "canceled to/from/between ..." cancels only part of the run.
+_CANCELLED_RE = re.compile(
+    r"\b(?:is|are)\s+cancell?ed\b(?P<partial>\s+(?:to|from|between)\b)?", re.IGNORECASE
+)
+_TRAIN_NUMBER_RE = re.compile(r"#\s*(\d+)")
 
 # SEPTA reports "delay unknown" as 998 or 999 minutes.
 _UNKNOWN_DELAYS = {998, 999}
@@ -148,12 +158,17 @@ class SeptaClient:
         ]
 
     async def async_get_station_departures(
-        self, station: str, results: int = 5
+        self,
+        station: str,
+        results: int = 5,
+        cancelled_trains: Mapping[str, str | None] | None = None,
     ) -> list[TrainDeparture]:
         """Fetch a Regional Rail station's live departure board, `results` per direction.
 
         `station` is a catalog (GTFS) stop name. Station names in the result
         (`origin`, `destination`, `next_station`) are SEPTA's legacy names.
+        Pass `cancelled_trains(alerts)` as `cancelled_trains` to flag cancelled
+        trains.
         """
         data = await self._get_json(
             "Arrivals/index.php",
@@ -185,17 +200,23 @@ class SeptaClient:
                 track_change=row.get("track_change") or None,
                 platform=row.get("platform") or None,
                 platform_change=row.get("platform_change") or None,
+                **_cancellation(row["train_id"], cancelled_trains or {}),
             )
             for row in rows
         ]
 
     async def async_get_next_to_arrive(
-        self, origin: str, destination: str, results: int = 5
+        self,
+        origin: str,
+        destination: str,
+        results: int = 5,
+        cancelled_trains: Mapping[str, str | None] | None = None,
     ) -> list[Trip]:
         """Fetch the next Regional Rail trips from `origin` to `destination`.
 
         Both are catalog (GTFS) stop names; `connection_station` in the result
-        is a legacy name.
+        is a legacy name. SEPTA lists cancelled trains as on time; pass
+        `cancelled_trains(alerts)` as `cancelled_trains` to flag them.
         """
         data = await self._get_json(
             "NextToArrive/index.php",
@@ -205,7 +226,8 @@ class SeptaClient:
                 "req3": results,
             },
         )
-        return [_parse_trip(row, datetime.now(TIMEZONE)) for row in data]
+        now = datetime.now(TIMEZONE)
+        return [_parse_trip(row, now, cancelled_trains or {}) for row in data]
 
     async def _get_json(self, path: str, params: dict[str, Any]) -> Any:
         body = await self._get(f"{API_URL}/{path}", params)
@@ -268,7 +290,9 @@ def _time_near(value: str, ref: datetime) -> datetime:
     return min(candidates, key=lambda c: abs(c - ref))
 
 
-def _parse_trip(row: dict[str, Any], now: datetime) -> Trip:
+def _parse_trip(
+    row: dict[str, Any], now: datetime, cancelled_trains: Mapping[str, str | None]
+) -> Trip:
     departs = _time_near(row["orig_departure_time"], now)
     legs = [
         TripLeg(
@@ -277,6 +301,7 @@ def _parse_trip(row: dict[str, Any], now: datetime) -> Trip:
             departs=departs,
             arrives=_time_near(row["orig_arrival_time"], departs),
             delay_minutes=_delay(row.get("orig_delay")),
+            **_cancellation(row["orig_train"], cancelled_trains),
         )
     ]
     if row.get("term_train"):
@@ -288,9 +313,54 @@ def _parse_trip(row: dict[str, Any], now: datetime) -> Trip:
                 departs=term_departs,
                 arrives=_time_near(row["term_arrival_time"], term_departs),
                 delay_minutes=_delay(row.get("term_delay")),
+                **_cancellation(row["term_train"], cancelled_trains),
             )
         )
     return Trip(legs=tuple(legs), connection_station=row.get("Connection") or None)
+
+
+def _cancellation(train_id: str, cancelled_trains: Mapping[str, str | None]) -> dict[str, Any]:
+    if train_id not in cancelled_trains:
+        return {"cancelled": False, "cancellation_note": None}
+    note = cancelled_trains[train_id]
+    return {"cancelled": note is None, "cancellation_note": note}
+
+
+def cancelled_trains(alerts: Iterable[Alert]) -> dict[str, str | None]:
+    """Regional Rail trains that alerts say are cancelled, by train number (as in `train_id`).
+
+    The value is None when the whole train is cancelled. When only part of its
+    run is ("... is canceled to Suburban Station"), the value is the alert's
+    text instead: which stations that covers can't be matched reliably, so the
+    rail methods note it rather than flag the train `cancelled` everywhere.
+
+    SEPTA reports rail cancellations two ways: `NO_SERVICE` alerts naming a GTFS
+    trip ID like `LAN3508_20261019_SID189798` (train 3508), and text-only alerts
+    like "Inbound train #5319, scheduled to depart ... is canceled ...". Filter
+    `alerts` by `is_active()` first so an expired text alert doesn't flag the
+    same train number on a later day.
+    """
+    trains: dict[str, str | None] = {}
+
+    def add(train: str, note: str | None) -> None:
+        # A whole-train cancellation outranks a partial one for the same train.
+        if note is None:
+            trains[train] = None
+        else:
+            trains.setdefault(train, note)
+
+    for alert in alerts:
+        if alert.effect == "NO_SERVICE":
+            for trip_id in alert.trip_ids:
+                if trip := _RAIL_TRIP_RE.match(trip_id):
+                    add(trip.group(1), None)
+        # shortcut: matches SEPTA's current wording; a rewording silently stops
+        # flagging these until _CANCELLED_RE is updated.
+        if cancelled := _CANCELLED_RE.search(alert.header):
+            note = alert.header if cancelled.group("partial") else None
+            for train in _TRAIN_NUMBER_RE.findall(alert.header[: cancelled.start()]):
+                add(train, note)
+    return trains
 
 
 def _parse_alerts(body: bytes) -> list[Alert]:
