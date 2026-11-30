@@ -118,6 +118,8 @@ Filter by `is_active()` first: train numbers repeat daily, so an expired alert w
 
 Rail cancellations come either as structured trip alerts or only as alert text ("Inbound train #5319 ... is canceled ..."), and the text match follows SEPTA's current wording. Partial cancellations aren't flagged because the same train really does run on the rest of its route: on 2026-11-30, train 5319 "canceled to Suburban Station" skipped Doylestown to Suburban but ran on to Wawa, so flagging it would have been wrong at Media and Wawa. Show `cancellation_note` so riders at the affected stations still see the warning.
 
+The text match is tested against SEPTA's published wording from 2020 through 2026. An alert that names a train and mentions a cancellation in wording it doesn't recognize is logged as a warning (once per alert) rather than silently ignored; `unmatched_cancellations(alerts)` returns those alerts directly.
+
 ### Exceptions
 
 - `SeptaRequestError`: SEPTA rejected the request, e.g. an unknown station or stop.
