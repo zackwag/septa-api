@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/zackwag/septa-api/compare/v0.2.0...v0.3.0) (2026-11-30)
+
+
+### Features
+
+* detect rail cancellation wording the matcher doesn't recognize ([#9](https://github.com/zackwag/septa-api/issues/9)) ([0d1df3f](https://github.com/zackwag/septa-api/commit/0d1df3fc93139e6ca093bde0e962458a0128dcff))
+
 ## [0.2.0](https://github.com/zackwag/septa-api/compare/v0.1.0...v0.2.0) (2026-11-30)
 
 
