@@ -3,7 +3,11 @@ name: Update catalog
 on:
   schedule:
     - cron: "17 10 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "septadev/GTFS release tag to build (default: latest)"
+        required: false
 
 concurrency:
   group: update-catalog
@@ -23,19 +27,22 @@ jobs:
           # don't trigger CI, so required checks would never report.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
-      - name: Find latest SEPTA GTFS release
+      - name: Find SEPTA GTFS release
         id: gtfs
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          latest="$(gh release view -R septadev/GTFS --json tagName -q .tagName)"
+          # A requested tag rebuilds that release, e.g. to re-run a failed update
+          # or to exercise this workflow without waiting for a new release.
+          tag="${REQUESTED_TAG:-$(gh release view -R septadev/GTFS --json tagName -q .tagName)}"
           current="$(jq -r .gtfs_version septa_api/catalog.json)"
-          echo "latest=$latest" >> "$GITHUB_OUTPUT"
-          echo "branch=catalog/$latest" >> "$GITHUB_OUTPUT"
-          if [ "$latest" = "$current" ]; then
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "branch=catalog/$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" = "$current" ]; then
             echo "Catalog already at $current"
-          elif [ -n "$(gh pr list --head "catalog/$latest" --json number -q '.[].number')" ]; then
-            echo "PR for $latest already open"
+          elif [ -n "$(gh pr list --head "catalog/$tag" --json number -q '.[].number')" ]; then
+            echo "PR for $tag already open"
           else
             echo "update=true" >> "$GITHUB_OUTPUT"
           fi
@@ -50,7 +57,7 @@ jobs:
         if: steps.gtfs.outputs.update == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          TAG: ${{ steps.gtfs.outputs.latest }}
+          TAG: ${{ steps.gtfs.outputs.tag }}
         run: |
           gh release download "$TAG" -R septadev/GTFS -p gtfs_public.zip -D "$RUNNER_TEMP"
           python scripts/build_catalog.py "$RUNNER_TEMP/gtfs_public.zip" "$TAG"
@@ -66,7 +73,7 @@ jobs:
         if: steps.gtfs.outputs.update == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          TAG: ${{ steps.gtfs.outputs.latest }}
+          TAG: ${{ steps.gtfs.outputs.tag }}
           BRANCH: ${{ steps.gtfs.outputs.branch }}
         run: |
           git config user.name "github-actions[bot]"
