@@ -44,6 +44,10 @@ class StopDeparture:
     `delay_minutes` is None when no live vehicle is tracking the trip, which is
     always the case for the Broad Street and Market-Frankford Lines: the time
     is then the timetable, not a prediction.
+
+    `cancelled` is True when the trip ID was among the `cancelled_trip_ids`
+    passed to `async_get_stop_departures()`. The timetable still lists
+    cancelled trips, so without that they look like any other scheduled trip.
     """
 
     route_id: str
@@ -53,6 +57,7 @@ class StopDeparture:
     scheduled: datetime
     delay_minutes: int | None
     vehicle_id: str | None
+    cancelled: bool = False
 
     @property
     def realtime(self) -> bool:
