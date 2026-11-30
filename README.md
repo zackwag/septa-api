@@ -1,6 +1,6 @@
 # septa-api
 
-Async Python client for [SEPTA](https://www.septa.org/) real-time data: service alerts, Regional Rail departure boards and trip planning, bus and trolley positions, and stop departures for every bus, trolley, and subway route. Built for a Home Assistant integration, usable anywhere.
+Async Python client for [SEPTA](https://www.septa.org/) real-time data: service alerts, Regional Rail departure boards and trip planning, bus and trolley positions, and stop departures for every bus, trolley, and subway route. Built for the [SEPTA Home Assistant integration](https://github.com/zackwag/ha-septa), usable anywhere.
 
 No API key needed. Not affiliated with SEPTA.
 
