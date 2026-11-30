@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/zackwag/septa-api/compare/v0.3.0...v0.4.0) (2026-11-30)
+
+
+### Features
+
+* add bus detours with directions and match them to alerts ([#15](https://github.com/zackwag/septa-api/issues/15)) ([922e823](https://github.com/zackwag/septa-api/commit/922e82342f5c153744363c260d0d305defc7c977))
+
 ## [0.3.0](https://github.com/zackwag/septa-api/compare/v0.2.0...v0.3.0) (2026-11-30)
 
 
