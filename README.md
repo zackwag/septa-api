@@ -93,7 +93,8 @@ SEPTA's alerts have no direction, so a northbound detour shows up for both direc
 alerts, detours = await asyncio.gather(client.async_get_alerts(), client.async_get_detours())
 matches = match_detours(alerts, detours)
 northbound = [
-    a for a in alerts
+    a
+    for a in alerts
     if "45" in a.route_ids
     and (a.id not in matches or any(d.direction == "Northbound" for d in matches[a.id]))
 ]
