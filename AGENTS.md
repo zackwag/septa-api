@@ -26,6 +26,7 @@ Config: `pyproject.toml` (`asyncio_mode = "auto"`). Requires Python >= 3.12. Tes
 - `septa_api/catalog.py` and `septa_api/catalog.json`: routes, directions, and stops from SEPTA's static GTFS
 - `scripts/build_catalog.py`: regenerates `catalog.json` from a `septadev/GTFS` release
 - `scripts/check_station_names.py`: checks every Regional Rail station against the live JSON API
+- `.github/workflows/publish.yml`: publishes to PyPI on each release, then its `bump-ha-septa` job runs `.github/scripts/bump-ha-septa.sh` to open a `fix(deps): bump septa-api to X` PR on zackwag/ha-septa, whose exact pin in `manifest.json` is how a release reaches Home Assistant users; needs the `HA_SEPTA_TOKEN` secret (Contents and Pull requests write on ha-septa)
 - `.github/workflows/update-catalog.yml`: daily job that opens a PR when SEPTA publishes a new GTFS release; run it by hand with a `tag` input to rebuild a specific release
 - `scripts/check_alert_wording.py` and `.github/workflows/check-alert-wording.yml`: hourly check that fails when a live alert words a train cancellation in a way `cancelled_trains()` can't read
 
