@@ -58,6 +58,7 @@ SEPTA's real-time data is spread over three systems, each with gaps. This librar
 | --- | --- | --- |
 | Routes, directions, stops | Static GTFS, bundled | Refreshed daily by a workflow when SEPTA publishes a new release |
 | Service alerts | GTFS-RT alert feeds | Every mode; uses the same route IDs as the catalog |
+| Bus and trolley detours | JSON API (`BusDetours`) | Adds the direction and location alerts don't have |
 | Stop departures | JSON API timetable, plus live bus/trolley delay | Broad Street and Market-Frankford Lines are timetable only |
 | Bus and trolley positions | JSON API (`TransitView`) | |
 | Regional Rail departures and trips | JSON API (`Arrivals`, `NextToArrive`) | Live delays, tracks, and transfers |
@@ -81,6 +82,22 @@ Takes an `aiohttp.ClientSession`, which the caller owns.
 ### `await client.async_get_alerts()`
 
 Every active and upcoming `Alert` across all modes. Route-level alerts list `route_ids` and apply to both directions. Trip cancellations list only `trip_ids`, which match `StopDeparture.trip_id`. Use `alert.is_active(now)` to filter by the alert's active periods.
+
+### `await client.async_get_detours()` and `match_detours(alerts, detours)`
+
+SEPTA's alerts have no direction, so a northbound detour shows up for both directions of a route. The detour feed has what's missing: each `Detour` has a `direction` (spelled like the catalog's direction names, e.g. `Northbound`), the `start_location` and `end_location` intersections it runs between, and its `start` and `end`.
+
+`match_detours()` pairs `DETOUR` alerts with their detours on route, reason (the alert's header), and start time, returning matched detours by alert ID. On 2026-11-30 it matched all 119 active detour alerts, 105 of them to a single direction; the rest were detours SEPTA posted for both directions at once, which match both. Treat an unmatched alert as affecting every direction.
+
+```python
+alerts, detours = await asyncio.gather(client.async_get_alerts(), client.async_get_detours())
+matches = match_detours(alerts, detours)
+northbound = [
+    a for a in alerts
+    if "45" in a.route_ids
+    and (a.id not in matches or any(d.direction == "Northbound" for d in matches[a.id]))
+]
+```
 
 ### `await client.async_get_stop_departures(stop_id, route_id, results=20, cancelled_trip_ids=())`
 

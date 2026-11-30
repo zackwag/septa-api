@@ -16,7 +16,7 @@ from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
 from .exceptions import SeptaConnectionError, SeptaError, SeptaRequestError
-from .models import Alert, StopDeparture, TrainDeparture, Trip, TripLeg, Vehicle
+from .models import Alert, Detour, StopDeparture, TrainDeparture, Trip, TripLeg, Vehicle
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,6 +78,17 @@ _MENTIONS_CANCEL_RE = re.compile(r"cancel", re.IGNORECASE)
 # Alert IDs already warned about, so a poll loop logs each one once.
 _WARNED_ALERT_IDS: set[str] = set()
 
+# The detour feed abbreviates directions; the catalog spells them out.
+_DETOUR_DIRECTIONS = {
+    "NB": "Northbound",
+    "SB": "Southbound",
+    "EB": "Eastbound",
+    "WB": "Westbound",
+    "INBOUND": "Inbound",
+    "OUTBOUND": "Outbound",
+    "LOOP": "Loop",
+}
+
 # SEPTA reports "delay unknown" as 998 or 999 minutes.
 _UNKNOWN_DELAYS = {998, 999}
 _DELAY_RE = re.compile(r"(-?\d+)\s*min", re.IGNORECASE)
@@ -137,6 +148,30 @@ class SeptaClient:
                 )
             )
         return departures
+
+    async def async_get_detours(self) -> list[Detour]:
+        """Fetch every active bus and trolley detour, each with its direction.
+
+        Detours also appear as `DETOUR` alerts, which have no direction; use
+        `match_detours()` to pair the two.
+        """
+        data = await self._get_json("BusDetours/index.php", {})
+        return [
+            Detour(
+                route_id=route["route_id"],
+                direction=_DETOUR_DIRECTIONS.get(
+                    (raw := info["route_direction"].strip()).upper(), raw.title()
+                ),
+                reason=info["reason"].strip(),
+                start_location=_clean(info.get("start_location")),
+                end_location=_clean(info.get("end_location")),
+                start=_detour_time(info.get("start_date_time")),
+                end=_detour_time(info.get("end_date_time")),
+                message=" ".join((info.get("current_message") or "").split()),
+            )
+            for route in (data if isinstance(data, list) else [])
+            for info in route.get("route_info") or []
+        ]
 
     async def async_get_vehicles(self, route_id: str) -> list[Vehicle]:
         """Fetch live bus or trolley positions on a route. Subway lines have none."""
@@ -295,6 +330,50 @@ def _time_near(value: str, ref: datetime) -> datetime:
         for offset in (-1, 0, 1)
     )
     return min(candidates, key=lambda c: abs(c - ref))
+
+
+def _clean(value: str | None) -> str | None:
+    """Collapse SEPTA's doubled spaces; None for blank."""
+    if not value:
+        return None
+    return " ".join(value.split()) or None
+
+
+def _detour_time(value: str | None) -> datetime | None:
+    """Parse the detour feed's `11/30/2026  12:19 PM` (Eastern, no offset)."""
+    if not (value := _clean(value)):
+        return None
+    return datetime.strptime(value, "%m/%d/%Y %I:%M %p").replace(tzinfo=TIMEZONE)
+
+
+def match_detours(alerts: Iterable[Alert], detours: Iterable[Detour]) -> dict[str, list[Detour]]:
+    """Pair `DETOUR` alerts with the detours they describe, by alert ID.
+
+    An alert and a detour match on route, reason (the alert's header), and
+    start time. When SEPTA detours both directions with the same reason and
+    time, the alert matches both, so it still reaches each direction. Alerts
+    with no match are left out; treat them as affecting every direction.
+    """
+    by_key: dict[tuple[str, str, datetime], list[Detour]] = {}
+    for detour in detours:
+        if detour.start:
+            by_key.setdefault((detour.route_id, detour.reason.casefold(), detour.start), []).append(
+                detour
+            )
+    matches: dict[str, list[Detour]] = {}
+    for alert in alerts:
+        if alert.effect != "DETOUR":
+            continue
+        found = [
+            detour
+            for route_id in sorted(alert.route_ids)
+            for start, _ in alert.active_periods
+            if start
+            for detour in by_key.get((route_id, alert.header.strip().casefold(), start), [])
+        ]
+        if found:
+            matches[alert.id] = list(dict.fromkeys(found))
+    return matches
 
 
 def _parse_trip(
