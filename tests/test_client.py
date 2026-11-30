@@ -10,10 +10,12 @@ from google.transit import gtfs_realtime_pb2
 
 from septa_api import (
     TIMEZONE,
+    Alert,
     SeptaClient,
     SeptaConnectionError,
     SeptaError,
     SeptaRequestError,
+    cancelled_trains,
 )
 from septa_api.client import ALERT_FEED_URLS, _parse_trip, _time_near
 
@@ -111,6 +113,19 @@ class TestStationDepartures:
             "results": 3,
         }
 
+    async def test_flags_cancelled_trains(self, session):
+        session.add(
+            "Arrivals/index.php",
+            {"Doylestown Departures: ...": [{"Southbound": [_train(train_id="5319"), _train()]}]},
+        )
+        departures = await SeptaClient(session).async_get_station_departures(
+            "Doylestown", cancelled_trains={"5319": None, "5780": "Canceled to Suburban Station"}
+        )
+        assert [(d.train_id, d.cancelled, d.cancellation_note) for d in departures] == [
+            ("5319", True, None),
+            ("5780", False, "Canceled to Suburban Station"),
+        ]
+
     async def test_empty_board(self, session):
         session.add("Arrivals/index.php", {"Wayne Departures: ...": [{"Northbound": []}, {}]})
         assert await SeptaClient(session).async_get_station_departures("Wayne") == []
@@ -137,7 +152,9 @@ class TestNextToArrive:
                 }
             ],
         )
-        trips = await SeptaClient(session).async_get_next_to_arrive("Doylestown", "Wayne")
+        trips = await SeptaClient(session).async_get_next_to_arrive(
+            "Doylestown", "Wayne", cancelled_trains={"9719": None}
+        )
 
         assert session.params_for("NextToArrive/index.php") == {
             "req1": "Doylestown",
@@ -146,9 +163,9 @@ class TestNextToArrive:
         }
         (trip,) = trips
         assert trip.connection_station == "Suburban Station"
-        assert [(leg.train_id, leg.delay_minutes) for leg in trip.legs] == [
-            ("6583", 0),
-            ("9719", 3),
+        assert [(leg.train_id, leg.delay_minutes, leg.cancelled) for leg in trip.legs] == [
+            ("6583", 0, False),
+            ("9719", 3, True),
         ]
         assert trip.legs[1].departs.time().isoformat() == "08:40:00"
 
@@ -161,7 +178,7 @@ class TestNextToArrive:
             "orig_delay": "999 mins",
             "isdirect": "true",
         }
-        (leg,) = _parse_trip(row, _at(2026, 11, 30, 23, 40)).legs
+        (leg,) = _parse_trip(row, _at(2026, 11, 30, 23, 40), {}).legs
         assert leg.departs == _at(2026, 11, 30, 23, 50)
         assert leg.arrives == _at(2026, 12, 1, 0, 20)
         assert leg.delay_minutes is None
@@ -177,6 +194,66 @@ class TestNextToArrive:
     )
     def test_time_near(self, text, ref, expected):
         assert _time_near(text, ref) == expected
+
+
+def _rail_alert(header: str, effect: str = "UNKNOWN_EFFECT", trip_ids=()) -> Alert:
+    return Alert(
+        id="1",
+        route_ids=frozenset() if trip_ids else frozenset({"LAN"}),
+        trip_ids=frozenset(trip_ids),
+        cause="OTHER_CAUSE",
+        effect=effect,
+        severity="SEVERE",
+        header=header,
+        description=header,
+        url=None,
+        active_periods=(),
+    )
+
+
+class TestCancelledTrainIds:
+    def test_real_alert_wording(self):
+        alerts = [
+            # Structured cancellation from the rail GTFS-RT feed.
+            _rail_alert(
+                "Trip cancellation for trip LAN3508_20261019_SID189798.",
+                effect="NO_SERVICE",
+                trip_ids={"LAN3508_20261019_SID189798"},
+            ),
+            # Text-only cancellation; the "a.m." must not cut the sentence short.
+            _rail_alert(
+                "Inbound train #5319, scheduled to depart Doylestown Station at 9:17 a.m., "
+                "is canceled to Suburban Station due to earlier mechanical issues."
+            ),
+            # Mentions a train but isn't a cancellation.
+            _rail_alert(
+                "Outbound train #2512 is experiencing delays of up to 20 minutes due to "
+                "earlier mechanical issues."
+            ),
+            _rail_alert("Outbound Platform Boarding, Train #207, Norristown Transit Center"),
+            # Bus trip cancellations use numeric trip IDs and aren't trains.
+            _rail_alert("Trip cancellation for trip 870680.", "NO_SERVICE", {"870680"}),
+        ]
+        assert cancelled_trains(alerts) == {
+            "3508": None,
+            # Only cancelled up to Suburban Station; it runs on to Wawa.
+            "5319": "Inbound train #5319, scheduled to depart Doylestown Station at 9:17 a.m., is canceled to Suburban Station due to earlier mechanical issues.",
+        }
+
+    def test_only_trains_before_cancelled_count(self):
+        alerts = [
+            _rail_alert("Trains #1234 and #5678 are cancelled due to a crew shortage."),
+            _rail_alert("Train #4321 is canceled and will be replaced by train #8765."),
+        ]
+        assert cancelled_trains(alerts) == {"1234": None, "5678": None, "4321": None}
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_whole_train_outranks_partial(self, order):
+        alerts = [
+            _rail_alert("Train #5319 is canceled between Lansdale and Suburban Station."),
+            _rail_alert("Train #5319 is canceled due to a crew shortage."),
+        ][::order]
+        assert cancelled_trains(alerts) == {"5319": None}
 
 
 class TestStopDepartures:

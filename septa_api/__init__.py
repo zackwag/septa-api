@@ -1,7 +1,7 @@
 """Python API client for SEPTA (Southeastern Pennsylvania Transportation Authority)."""
 
 from .catalog import Catalog, Route, RouteDirection, load_catalog
-from .client import TIMEZONE, SeptaClient
+from .client import TIMEZONE, SeptaClient, cancelled_trains
 from .exceptions import SeptaConnectionError, SeptaError, SeptaRequestError
 from .models import Alert, StopDeparture, TrainDeparture, Trip, TripLeg, Vehicle
 
@@ -20,5 +20,6 @@ __all__ = [
     "Trip",
     "TripLeg",
     "Vehicle",
+    "cancelled_trains",
     "load_catalog",
 ]
