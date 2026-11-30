@@ -29,11 +29,20 @@ async def main():
     async with aiohttp.ClientSession() as session:
         client = SeptaClient(session)
 
-        for departure in await client.async_get_stop_departures(stop_id, route.id, results=3):
-            label = "live" if departure.realtime else "scheduled"
+        alerts = await client.async_get_alerts()
+        cancelled = {t for a in alerts if a.effect == "NO_SERVICE" for t in a.trip_ids}
+
+        departures = await client.async_get_stop_departures(
+            stop_id, route.id, results=3, cancelled_trip_ids=cancelled
+        )
+        for departure in departures:
+            if departure.cancelled:
+                label = "cancelled"
+            else:
+                label = "live" if departure.realtime else "scheduled"
             print(f"{catalog.stops[stop_id]}: {departure.expected:%H:%M} ({label})")
 
-        for alert in await client.async_get_alerts():
+        for alert in alerts:
             if route.id in alert.route_ids:
                 print(f"{alert.severity}: {alert.header}")
 
@@ -73,9 +82,11 @@ Takes an `aiohttp.ClientSession`, which the caller owns.
 
 Every active and upcoming `Alert` across all modes. Route-level alerts list `route_ids` and apply to both directions. Trip cancellations list only `trip_ids`, which match `StopDeparture.trip_id`. Use `alert.is_active(now)` to filter by the alert's active periods.
 
-### `await client.async_get_stop_departures(stop_id, route_id, results=20)`
+### `await client.async_get_stop_departures(stop_id, route_id, results=20, cancelled_trip_ids=())`
 
 Upcoming `StopDeparture`s of one route from a bus, trolley, or subway stop, from the timetable. When a live vehicle is running the trip, `delay_minutes` and `vehicle_id` are filled in and `realtime` is `True`; `expected` is the scheduled time plus the delay. SEPTA caps `results` at 20.
+
+The timetable still lists trips SEPTA has cancelled. Pass the `trip_ids` of `NO_SERVICE` alerts as `cancelled_trip_ids` and those departures come back with `cancelled` set to `True`, so they don't pass for a bus that's coming. Taking the IDs from the caller avoids fetching the alert feeds again for every stop.
 
 ### `await client.async_get_vehicles(route_id)`
 

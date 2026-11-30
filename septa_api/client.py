@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -77,12 +78,20 @@ class SeptaClient:
         return [alert for feed in feeds for alert in _parse_alerts(feed)]
 
     async def async_get_stop_departures(
-        self, stop_id: str, route_id: str, results: int = 20
+        self,
+        stop_id: str,
+        route_id: str,
+        results: int = 20,
+        cancelled_trip_ids: Collection[str] = (),
     ) -> list[StopDeparture]:
         """Fetch upcoming departures of one route from a bus, trolley, or subway stop.
 
         Times come from the timetable; trips with a live vehicle get its delay.
         SEPTA caps `results` at 20.
+
+        The timetable includes trips SEPTA has cancelled. Pass the trip IDs of
+        `NO_SERVICE` alerts from `async_get_alerts()` as `cancelled_trip_ids` to
+        flag them as `cancelled`.
         """
         schedule, vehicles = await asyncio.gather(
             self._get_json(
@@ -107,6 +116,7 @@ class SeptaClient:
                     ),
                     delay_minutes=vehicle.delay_minutes if vehicle else None,
                     vehicle_id=vehicle.vehicle_id if vehicle else None,
+                    cancelled=row["trip_id"] in cancelled_trip_ids,
                 )
             )
         return departures

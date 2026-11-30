@@ -204,6 +204,30 @@ class TestStopDepartures:
         assert departures[1].expected == _at(2026, 11, 30, 8, 10)
         assert departures[0].direction_id == 1
 
+    async def test_flags_cancelled_trips(self, session):
+        session.add(
+            "BusSchedules/index.php",
+            {
+                "17": [
+                    _scheduled("870680", "11/30/26 07:58 am"),
+                    _scheduled("993241", "11/30/26 08:10 am"),
+                ]
+            },
+        )
+        session.add("TransitView/index.php", [])
+        client = SeptaClient(session)
+
+        flagged = await client.async_get_stop_departures(
+            "17842", "17", cancelled_trip_ids={"870680", "unrelated"}
+        )
+        unflagged = await client.async_get_stop_departures("17842", "17")
+
+        assert [(d.trip_id, d.cancelled, d.realtime) for d in flagged] == [
+            ("870680", True, False),
+            ("993241", False, False),
+        ]
+        assert not any(d.cancelled for d in unflagged)
+
     async def test_subway_is_timetable_only(self, session):
         session.add(
             "BusSchedules/index.php", {"L1": [_scheduled("979962", "11/30/26 07:59 am", "L1")]}
