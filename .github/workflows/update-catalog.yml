@@ -1,0 +1,79 @@
+name: Update catalog
+
+on:
+  schedule:
+    - cron: "17 10 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: update-catalog
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  update:
+    name: Update catalog
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          # A personal token, not GITHUB_TOKEN: PRs opened with GITHUB_TOKEN
+          # don't trigger CI, so required checks would never report.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+
+      - name: Find latest SEPTA GTFS release
+        id: gtfs
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          latest="$(gh release view -R septadev/GTFS --json tagName -q .tagName)"
+          current="$(jq -r .gtfs_version septa_api/catalog.json)"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "branch=catalog/$latest" >> "$GITHUB_OUTPUT"
+          if [ "$latest" = "$current" ]; then
+            echo "Catalog already at $current"
+          elif [ -n "$(gh pr list --head "catalog/$latest" --json number -q '.[].number')" ]; then
+            echo "PR for $latest already open"
+          else
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python
+        if: steps.gtfs.outputs.update == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build catalog
+        if: steps.gtfs.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          TAG: ${{ steps.gtfs.outputs.latest }}
+        run: |
+          gh release download "$TAG" -R septadev/GTFS -p gtfs_public.zip -D "$RUNNER_TEMP"
+          python scripts/build_catalog.py "$RUNNER_TEMP/gtfs_public.zip" "$TAG"
+
+      # Fails the run (and opens no PR) if a renamed station breaks the JSON API.
+      - name: Check station names against the live API
+        if: steps.gtfs.outputs.update == 'true'
+        run: |
+          pip install .
+          python scripts/check_station_names.py
+
+      - name: Open pull request
+        if: steps.gtfs.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          TAG: ${{ steps.gtfs.outputs.latest }}
+          BRANCH: ${{ steps.gtfs.outputs.branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add septa_api/catalog.json
+          git commit -m "fix(catalog): update to SEPTA GTFS $TAG"
+          git push -u origin "$BRANCH"
+          gh pr create --title "fix(catalog): update to SEPTA GTFS $TAG" \
+            --body "Rebuilds \`septa_api/catalog.json\` from [SEPTA GTFS $TAG](https://github.com/septadev/GTFS/releases/tag/$TAG). Every Regional Rail station name passed the live Arrivals and NextToArrive check."

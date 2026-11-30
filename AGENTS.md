@@ -1,15 +1,44 @@
-# Agent instructions
+# AGENTS.md
 
-This file is a stub. It hasn't been filled in yet for this repo.
+## Project overview
 
-If you're an AI coding agent and you've just scanned this repo (read
-through the source, the README, the build/test setup, etc.), open a
-separate PR that fills in this file with what you found: how to build
-and test the project, code conventions, directory layout, anything else
-a fresh agent would otherwise have to rediscover. Don't bundle that PR
-with unrelated work.
+Unofficial async Python API client for SEPTA, built on `aiohttp` and `gtfs-realtime-bindings`. Published to PyPI as `septa-api`; built for a Home Assistant integration.
 
-While you're at it, if the repo has an actual contribution process worth
-documenting (how to file issues, PR expectations, code style beyond what
-CI already enforces), consider adding a `CONTRIBUTING.md` too — but only
-if there's real content, not another stub.
+## Setup
+
+```sh
+pip install .
+pip install pytest pytest-asyncio
+```
+
+## Test
+
+```sh
+pytest
+```
+
+Config: `pyproject.toml` (`asyncio_mode = "auto"`). Requires Python >= 3.12. Tests use a fake session (`tests/conftest.py`) with payloads trimmed from real SEPTA responses; nothing hits the network.
+
+## Repository structure
+
+- `septa_api/client.py`: `SeptaClient` and response parsing
+- `septa_api/models.py`: dataclasses returned by the client
+- `septa_api/catalog.py` and `septa_api/catalog.json`: routes, directions, and stops from SEPTA's static GTFS
+- `scripts/build_catalog.py`: regenerates `catalog.json` from a `septadev/GTFS` release
+- `scripts/check_station_names.py`: checks every Regional Rail station against the live JSON API
+- `.github/workflows/update-catalog.yml`: daily job that opens a PR when SEPTA publishes a new GTFS release
+
+## SEPTA API quirks
+
+- The JSON API (`www3.septa.org/api`) returns bad-parameter errors as HTTP 400 with `{"error": ...}` served as `text/html`.
+- Timestamps have no offset; they're Eastern time.
+- 998 and 999 minutes mean "delay unknown".
+- The JSON API uses legacy Regional Rail station names; `_STATION_NAMES` in `client.py` maps catalog (GTFS) names to them. If `check_station_names.py` fails, add the new mismatch there.
+- `BusSchedules` ignores the route parameter when that route doesn't serve the stop and returns every route at the stop.
+- Broad Street and Market-Frankford Line GTFS-RT trip updates are generated from the timetable, not live tracking.
+
+## Commit and PR conventions
+
+- Commit messages and PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/), optionally with a scope, e.g. `fix(catalog): update to SEPTA GTFS v202611220`.
+- This repo squash-merges pull requests only; the PR title becomes the final commit message on `main`.
+- release-please manages `CHANGELOG.md` and the version; don't edit either by hand.

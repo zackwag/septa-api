@@ -1,123 +1,102 @@
-# repo-template
+# septa-api
 
-Starter template for new zackwag repos. Handles the things a GitHub
-"template repository" can't carry over on its own: branch protection,
-squash-merge-only, and Conventional Commits enforcement.
+Async Python client for [SEPTA](https://www.septa.org/) real-time data: service alerts, Regional Rail departure boards and trip planning, bus and trolley positions, and stop departures for every bus, trolley, and subway route. Built for a Home Assistant integration, usable anywhere.
+
+No API key needed. Not affiliated with SEPTA.
+
+## Installation
+
+```bash
+pip install septa-api
+```
 
 ## Usage
 
-1. Create the new repo from this template:
-   ```
-   gh repo create OWNER/NEW-REPO --template zackwag/repo-template --public
-   ```
-2. Clone it, then run the setup script once from inside it:
-   ```
-   ./scripts/configure-repo.sh
-   ```
-   This applies to the new repo's default branch:
-   - Squash merge only (merge commits and rebase merging disabled), with
-     the PR title always used as the squash commit message
-   - "Conventional Commits" required as a status check (see below)
-   - Branch protection: no force pushes, no deletions, enforced for admins too
-   - No required PR review (matches the account-wide default)
+```python
+import asyncio
 
-   If the repo has other CI, pass the job name(s) to also require as status
-   checks — for example, the two lint jobs described below:
-   ```
-   ./scripts/configure-repo.sh OWNER/NEW-REPO "ShellCheck" "actionlint"
-   ```
+import aiohttp
 
-3. Give release-please a personal access token (fine-grained, with
-   read/write access to the repo's contents and pull requests):
-   ```
-   gh secret set RELEASE_PLEASE_TOKEN -R OWNER/NEW-REPO
-   ```
-   The setup script warns if it's missing. See [Releases](#releases) for
-   why `GITHUB_TOKEN` won't do.
+from septa_api import SeptaClient, load_catalog
 
-4. Delete or replace `.github/workflows/test.yml` — it's just a placeholder
-   showing the "Test" job name convention used elsewhere in the account.
 
-## Conventional Commits
+async def main():
+    catalog = load_catalog()
+    route = catalog.routes["B1"]
+    northbound = next(d for d in route.directions if d.name == "Northbound")
+    stop_id = northbound.stop_ids[0]
 
-`.github/workflows/conventional-commits.yml` enforces
-[Conventional Commits](https://www.conventionalcommits.org) formatting
-(`feat:`, `fix:`, `chore:`, etc.) on whatever actually lands on the default
-branch:
+    async with aiohttp.ClientSession() as session:
+        client = SeptaClient(session)
 
-- On a PR, it lints the **PR title** — since squash merges use the PR title
-  as the commit message, that's what ends up in history.
-- On a direct push to `main`/`master` (no PR), it lints the **commit
-  message** instead, so pushing straight to the default branch still works
-  as long as the message follows the format.
+        for departure in await client.async_get_stop_departures(stop_id, route.id, results=3):
+            label = "live" if departure.realtime else "scheduled"
+            print(f"{catalog.stops[stop_id]}: {departure.expected:%H:%M} ({label})")
 
-Both paths report under the same "Conventional Commits" check name, so
-either one satisfies the required status check set by the setup script.
+        for alert in await client.async_get_alerts():
+            if route.id in alert.route_ids:
+                print(f"{alert.severity}: {alert.header}")
 
-## Linting
 
-`.github/workflows/lint.yml` lints the template's own content on every push
-and PR to `main`:
-
-- **ShellCheck** on everything under `scripts/`
-- **actionlint** on the workflow files under `.github/workflows/`
-
-Both are separate jobs so either can be required as its own status check
-(see the setup script usage above). Neither is required by default —
-`configure-repo.sh` only requires "Conventional Commits" unless you pass
-additional job names.
-
-## Releases
-
-`.github/workflows/release-please.yml` runs
-[release-please](https://github.com/googleapis/release-please) on every push
-to `main`: it keeps a release PR up to date from Conventional Commits, and on
-merge tags a GitHub Release and updates `CHANGELOG.md`.
-
-- `release-please-config.json` defaults to `release-type: simple` (no
-  package manifest assumed) with `include-component-in-tag: false`, so tags
-  are plain `vX.Y.Z` rather than `<component>-vX.Y.Z`. Change `release-type`
-  (e.g. to `node`) if the repo has a package manifest release-please should
-  bump.
-- `.release-please-manifest.json` starts at `0.0.0` and `initial-version` is
-  `0.1.0`, so a new repo's first release is `v0.1.0` with an empty
-  changelog before it. The template keeps them that way by not releasing
-  itself: the job is skipped when the repo is a template.
-- It runs with the `RELEASE_PLEASE_TOKEN` secret, not `GITHUB_TOKEN`.
-  GitHub doesn't start other workflows for events `GITHUB_TOKEN` creates, so
-  with it a workflow on `release` or a tag push (like a Docker Hub publish)
-  never runs, and the release PR's checks never report, which blocks merging
-  it while "Conventional Commits" is required.
-- For an npm package, add a `publish-npm` job gated on this workflow's
-  `release_created` output (see e.g. homebridge-somneo's workflow for the
-  pattern) to publish on release. `tag_name` is exposed too.
-
-## Dependabot
-
-`.github/dependabot.yml` checks the workflows' actions weekly, so a new
-repo doesn't start out pinned to whatever versions the template had. Add
-an entry for each package ecosystem the repo uses (`gomod`, `pip`, `npm`,
-`docker`, ...).
-
-## Note on private repos
-
-Branch protection is a GitHub Pro feature for private repositories on
-personal accounts (this account is on Free). For a private repo, the script
-will still apply squash-merge-only but skip branch protection with a clear
-message. Public repos aren't affected by this limit.
-
-## Publishing a Docker image
-
-For a repo that ships a container, copy
-[phila-trashday's `release.yml`](https://github.com/zackwag/phila-trashday/blob/main/.github/workflows/release.yml)
-and change `IMAGE_NAME`. On each published release it builds
-`linux/amd64` and `linux/arm64` images and pushes them to Docker Hub tagged
-with the version, `major.minor` and `latest`. It needs the
-`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets, and it only runs if
-release-please publishes the release with `RELEASE_PLEASE_TOKEN` (see
-[Releases](#releases)). If a run fails, or a release went out without
-triggering it, rebuild that release by hand:
-
-```sh
-gh workflow run release.yml -f tag=v0.1.0
+asyncio.run(main())
 ```
+
+## Data sources
+
+SEPTA's real-time data is spread over three systems, each with gaps. This library uses each one for what it does best.
+
+| Data | Source | Notes |
+| --- | --- | --- |
+| Routes, directions, stops | Static GTFS, bundled | Refreshed daily by a workflow when SEPTA publishes a new release |
+| Service alerts | GTFS-RT alert feeds | Every mode; uses the same route IDs as the catalog |
+| Stop departures | JSON API timetable, plus live bus/trolley delay | Broad Street and Market-Frankford Lines are timetable only |
+| Bus and trolley positions | JSON API (`TransitView`) | |
+| Regional Rail departures and trips | JSON API (`Arrivals`, `NextToArrive`) | Live delays, tracks, and transfers |
+
+SEPTA publishes no live predictions for the Broad Street Line or Market-Frankford Line. Their GTFS-RT trip updates are generated from the timetable, so this library doesn't pretend otherwise: their `StopDeparture.realtime` is always `False`.
+
+## API
+
+All times are timezone-aware in `America/New_York` (`septa_api.TIMEZONE`).
+
+### `load_catalog()`
+
+Returns the bundled `Catalog`: `routes` by route ID, `stops` (stop ID to name), and the `gtfs_version` it was built from. It reads a file, so call it in an executor from async code. The result is cached.
+
+A route's `directions` carry each direction's GTFS `id`, `name` (`Northbound`, `Inbound`, ...), `destination`, and ordered `stop_ids`. Direction IDs mean different things on different routes, so match on `name`.
+
+### `SeptaClient(session)`
+
+Takes an `aiohttp.ClientSession`, which the caller owns.
+
+### `await client.async_get_alerts()`
+
+Every active and upcoming `Alert` across all modes. Route-level alerts list `route_ids` and apply to both directions. Trip cancellations list only `trip_ids`, which match `StopDeparture.trip_id`. Use `alert.is_active(now)` to filter by the alert's active periods.
+
+### `await client.async_get_stop_departures(stop_id, route_id, results=20)`
+
+Upcoming `StopDeparture`s of one route from a bus, trolley, or subway stop, from the timetable. When a live vehicle is running the trip, `delay_minutes` and `vehicle_id` are filled in and `realtime` is `True`; `expected` is the scheduled time plus the delay. SEPTA caps `results` at 20.
+
+### `await client.async_get_vehicles(route_id)`
+
+Live `Vehicle` positions on a bus or trolley route. `direction` matches the catalog's direction names case-insensitively. Empty for subway lines.
+
+### `await client.async_get_station_departures(station, results=5)`
+
+A Regional Rail station's live departure board, as `TrainDeparture`s, `results` per direction. `direction` is `N` or `S` (SEPTA's through-Center-City convention), not inbound/outbound.
+
+### `await client.async_get_next_to_arrive(origin, destination, results=5)`
+
+The next Regional Rail `Trip`s between two stations, each with one or two `TripLeg`s and the `connection_station` if there's a transfer.
+
+Station arguments are catalog stop names; the client translates them to the legacy names SEPTA's JSON API expects. Station names in the results (`origin`, `connection_station`, ...) are SEPTA's legacy names.
+
+### Exceptions
+
+- `SeptaRequestError`: SEPTA rejected the request, e.g. an unknown station or stop.
+- `SeptaConnectionError`: SEPTA couldn't be reached or returned a server error.
+- `SeptaError`: base class; also raised for malformed responses.
+
+## License
+
+MIT

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "septa-api"
+version = "0.0.0"
+description = "Python API client for SEPTA real-time data, alerts, and schedules"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.12"
+authors = [
+    {name = "zackwag"},
+]
+dependencies = [
+    "aiohttp>=3.9.0",
+    "gtfs-realtime-bindings>=3.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/zackwag/septa-api"
+Issues = "https://github.com/zackwag/septa-api/issues"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.setuptools.packages.find]
+include = ["septa_api*"]
+
+[tool.setuptools.package-data]
+septa_api = ["catalog.json", "py.typed"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["DTZ"]
