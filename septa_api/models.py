@@ -150,3 +150,23 @@ class Trip:
 
     legs: tuple[TripLeg, ...]
     connection_station: str | None
+
+
+@dataclass(frozen=True)
+class Detour:
+    """A bus or trolley detour from SEPTA's detour feed.
+
+    Unlike alerts, detours have a direction: `direction` uses the catalog's
+    direction names (`Northbound`, `Southbound`, `Eastbound`, `Westbound`,
+    `Inbound`, `Loop`). `start_location` and `end_location` are the
+    intersections the detour runs between, as SEPTA writes them.
+    """
+
+    route_id: str
+    direction: str
+    reason: str
+    start_location: str | None
+    end_location: str | None
+    start: datetime | None
+    end: datetime | None
+    message: str

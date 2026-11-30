@@ -19,7 +19,7 @@ from septa_api import (
     unmatched_cancellations,
 )
 from septa_api import client as client_module
-from septa_api.client import ALERT_FEED_URLS, _parse_trip, _time_near
+from septa_api.client import ALERT_FEED_URLS, _parse_trip, _time_near, match_detours
 
 
 def _at(*args: int) -> datetime:
@@ -487,3 +487,107 @@ class TestErrors:
         session.add("TransitView/index.php", b"<html>")
         with pytest.raises(SeptaError):
             await SeptaClient(session).async_get_vehicles("17")
+
+
+def _detour_info(direction: str, reason: str, start: str, end: str, **extra: str) -> dict:
+    return {
+        "route_direction": direction,
+        "reason": reason,
+        "start_location": extra.get("start_location", "11th St  & Snyder Ave "),
+        "end_location": extra.get("end_location", "11th St & Moore "),
+        "start_date_time": start,
+        "end_date_time": end,
+        "current_message": extra.get(
+            "message", " 24/7 until 4pm 12/1/26 NB via 11th St  L  - Snyder Ave "
+        ),
+    }
+
+
+def _detour_alert(alert_id: str, route: str, header: str, start: datetime) -> Alert:
+    return Alert(
+        id=alert_id,
+        route_ids=frozenset({route}),
+        trip_ids=frozenset(),
+        cause="OTHER_CAUSE",
+        effect="DETOUR",
+        severity="WARNING",
+        header=header,
+        description="",
+        url=None,
+        active_periods=((start, None),),
+    )
+
+
+class TestDetours:
+    async def test_parses_route_45(self, session):
+        # Trimmed from the live feed, 2026-11-30.
+        session.add(
+            "BusDetours/index.php",
+            [
+                {
+                    "route_id": "45",
+                    "route_info": [
+                        _detour_info(
+                            "NB",
+                            "Streets Department ",
+                            "11/30/2026  12:19 PM",
+                            "12/1/2026   4:00 PM",
+                        )
+                    ],
+                },
+                {"route_id": "6", "route_info": [_detour_info("LOOP", "Hazard", "", "")]},
+            ],
+        )
+        detour, loop = await SeptaClient(session).async_get_detours()
+
+        assert (detour.route_id, detour.direction, detour.reason) == (
+            "45",
+            "Northbound",
+            "Streets Department",
+        )
+        assert (detour.start_location, detour.end_location) == (
+            "11th St & Snyder Ave",
+            "11th St & Moore",
+        )
+        assert (detour.start, detour.end) == (_at(2026, 11, 30, 12, 19), _at(2026, 12, 1, 16, 0))
+        assert detour.message == "24/7 until 4pm 12/1/26 NB via 11th St L - Snyder Ave"
+        assert (loop.direction, loop.start, loop.end) == ("Loop", None, None)
+
+    async def test_no_detours(self, session):
+        session.add("BusDetours/index.php", [])
+        assert await SeptaClient(session).async_get_detours() == []
+
+    async def test_match_by_route_reason_and_start(self, session):
+        session.add(
+            "BusDetours/index.php",
+            [
+                {
+                    "route_id": "45",
+                    "route_info": [
+                        _detour_info("NB", "Streets Department ", "11/30/2026 12:19 PM", "")
+                    ],
+                },
+                {
+                    # Both directions detoured with the same reason and time.
+                    "route_id": "76",
+                    "route_info": [
+                        _detour_info("NB", "Construction", "11/30/2026 7:00 AM", ""),
+                        _detour_info("SB", "Construction", "11/30/2026 7:00 AM", ""),
+                    ],
+                },
+            ],
+        )
+        detours = await SeptaClient(session).async_get_detours()
+        alerts = [
+            _detour_alert("a45", "45", "Streets Department", _at(2026, 11, 30, 12, 19)),
+            _detour_alert("a76", "76", "Construction", _at(2026, 11, 30, 7, 0)),
+            # Same route and reason, different start: a different detour.
+            _detour_alert("other", "45", "Streets Department", _at(2026, 11, 29, 9, 0)),
+        ]
+
+        matches = match_detours(alerts, detours)
+
+        assert {k: [d.direction for d in v] for k, v in matches.items()} == {
+            "a45": ["Northbound"],
+            "a76": ["Northbound", "Southbound"],
+        }
