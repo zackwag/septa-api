@@ -16,7 +16,9 @@ from septa_api import (
     SeptaError,
     SeptaRequestError,
     cancelled_trains,
+    unmatched_cancellations,
 )
+from septa_api import client as client_module
 from septa_api.client import ALERT_FEED_URLS, _parse_trip, _time_near
 
 
@@ -196,9 +198,11 @@ class TestNextToArrive:
         assert _time_near(text, ref) == expected
 
 
-def _rail_alert(header: str, effect: str = "UNKNOWN_EFFECT", trip_ids=()) -> Alert:
+def _rail_alert(
+    header: str, effect: str = "UNKNOWN_EFFECT", trip_ids=(), alert_id: str = "1"
+) -> Alert:
     return Alert(
-        id="1",
+        id=alert_id,
         route_ids=frozenset() if trip_ids else frozenset({"LAN"}),
         trip_ids=frozenset(trip_ids),
         cause="OTHER_CAUSE",
@@ -211,41 +215,78 @@ def _rail_alert(header: str, effect: str = "UNKNOWN_EFFECT", trip_ids=()) -> Ale
     )
 
 
-class TestCancelledTrainIds:
-    def test_real_alert_wording(self):
+_PARTIAL = "partial"  # expected value: the alert's own header
+
+# Real SEPTA Regional Rail wording, with where and when it was published.
+# Add every new wording the alert-wording check turns up here.
+_RAIL_WORDING = [
+    # Rail GTFS-RT feed, 2026-11-30. The "a.m." must not cut the match short.
+    (
+        (
+            "Inbound train #5319, scheduled to depart Doylestown Station at 9:17 a.m., "
+            "is canceled to Suburban Station due to earlier mechanical issues."
+        ),
+        {"5319": _PARTIAL},
+    ),
+    (
+        (
+            "Outbound train #2512 is experiencing delays of up to 20 minutes due to "
+            "earlier mechanical issues."
+        ),
+        {},
+    ),
+    ("Outbound Platform Boarding, Train #207, Norristown Transit Center", {}),
+    # SEPTA on X, quoted by NBC Philadelphia, 2025-11-13.
+    (
+        (
+            "Airport: Inbound train #402, scheduled to depart the Airport at 5:07 a.m., "
+            "is canceled due to earlier signal issues."
+        ),
+        {"402": None},
+    ),
+    # SEPTA's cancellations as listed by Fox29, 2020-03-16.
+    ("Inbound train #344, scheduled to depart Elwyn at 8:31 a.m., is canceled.", {"344": None}),
+    ("Train #2301 scheduled to leave Elm Street at 6:49 AM, is canceled.", {"2301": None}),
+    (
+        (
+            "Train #516 scheduled to leave Suburban Station at 6:30 AM, train #511 scheduled "
+            "to leave Doylestown at 6:30 AM, train #515 scheduled to leave Lansdale at 7:44 AM, "
+            "are canceled."
+        ),
+        {"516": None, "511": None, "515": None},
+    ),
+    # Not a cancellation, and "#5" is a track, not a train.
+    ("Outbound train #515 will originate from Suburban Station on track #5.", {}),
+]
+
+
+class TestCancelledTrains:
+    @pytest.mark.parametrize(("header", "expected"), _RAIL_WORDING)
+    def test_real_wording(self, header, expected):
+        alerts = [_rail_alert(header)]
+        assert cancelled_trains(alerts) == {
+            train: header if note == _PARTIAL else note for train, note in expected.items()
+        }
+        assert unmatched_cancellations(alerts) == []
+
+    def test_structured_trip_alerts(self):
         alerts = [
-            # Structured cancellation from the rail GTFS-RT feed.
             _rail_alert(
                 "Trip cancellation for trip LAN3508_20261019_SID189798.",
                 effect="NO_SERVICE",
                 trip_ids={"LAN3508_20261019_SID189798"},
             ),
-            # Text-only cancellation; the "a.m." must not cut the sentence short.
-            _rail_alert(
-                "Inbound train #5319, scheduled to depart Doylestown Station at 9:17 a.m., "
-                "is canceled to Suburban Station due to earlier mechanical issues."
-            ),
-            # Mentions a train but isn't a cancellation.
-            _rail_alert(
-                "Outbound train #2512 is experiencing delays of up to 20 minutes due to "
-                "earlier mechanical issues."
-            ),
-            _rail_alert("Outbound Platform Boarding, Train #207, Norristown Transit Center"),
             # Bus trip cancellations use numeric trip IDs and aren't trains.
             _rail_alert("Trip cancellation for trip 870680.", "NO_SERVICE", {"870680"}),
         ]
-        assert cancelled_trains(alerts) == {
-            "3508": None,
-            # Only cancelled up to Suburban Station; it runs on to Wawa.
-            "5319": "Inbound train #5319, scheduled to depart Doylestown Station at 9:17 a.m., is canceled to Suburban Station due to earlier mechanical issues.",
-        }
+        assert cancelled_trains(alerts) == {"3508": None}
 
     def test_only_trains_before_cancelled_count(self):
         alerts = [
             _rail_alert("Trains #1234 and #5678 are cancelled due to a crew shortage."),
-            _rail_alert("Train #4321 is canceled and will be replaced by train #8765."),
+            _rail_alert("Train #4321 on track #5 is canceled and will be replaced by train #8765."),
         ]
-        assert cancelled_trains(alerts) == {"1234": None, "5678": None, "4321": None}
+        assert cancelled_trains(iter(alerts)) == {"1234": None, "5678": None, "4321": None}
 
     @pytest.mark.parametrize("order", [1, -1])
     def test_whole_train_outranks_partial(self, order):
@@ -254,6 +295,23 @@ class TestCancelledTrainIds:
             _rail_alert("Train #5319 is canceled due to a crew shortage."),
         ][::order]
         assert cancelled_trains(alerts) == {"5319": None}
+
+    def test_unrecognized_wording_is_warned_once(self, monkeypatch, caplog):
+        monkeypatch.setattr(client_module, "_WARNED_ALERT_IDS", set())
+        reworded = _rail_alert("Train #1234 has been canceled.", alert_id="139500")
+        unrelated = _rail_alert("Train #1234 is operating 10 minutes late.", alert_id="139501")
+
+        assert unmatched_cancellations([reworded, unrelated]) == [reworded]
+        assert cancelled_trains([reworded, unrelated]) == {}
+        cancelled_trains([reworded, unrelated])
+
+        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        assert [r.getMessage() for r in warnings] == [
+            (
+                "Rail alert 139500 looks like a train cancellation in wording septa-api "
+                "doesn't recognize, so it isn't flagged: Train #1234 has been canceled."
+            )
+        ]
 
 
 class TestStopDepartures:

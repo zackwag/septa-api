@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime, timedelta
@@ -16,6 +17,8 @@ from google.transit import gtfs_realtime_pb2
 
 from .exceptions import SeptaConnectionError, SeptaError, SeptaRequestError
 from .models import Alert, StopDeparture, TrainDeparture, Trip, TripLeg, Vehicle
+
+_LOGGER = logging.getLogger(__name__)
 
 API_URL = "https://www3.septa.org/api"
 ALERT_FEED_URLS = (
@@ -69,7 +72,11 @@ _RAIL_TRIP_RE = re.compile(r"^[A-Z]+(\d+)_")
 _CANCELLED_RE = re.compile(
     r"\b(?:is|are)\s+cancell?ed\b(?P<partial>\s+(?:to|from|between)\b)?", re.IGNORECASE
 )
-_TRAIN_NUMBER_RE = re.compile(r"#\s*(\d+)")
+# Train numbers are 3-4 digits; "on track #5" must not read as a train.
+_TRAIN_NUMBER_RE = re.compile(r"#\s*(\d{3,4})\b")
+_MENTIONS_CANCEL_RE = re.compile(r"cancel", re.IGNORECASE)
+# Alert IDs already warned about, so a poll loop logs each one once.
+_WARNED_ALERT_IDS: set[str] = set()
 
 # SEPTA reports "delay unknown" as 998 or 999 minutes.
 _UNKNOWN_DELAYS = {998, 999}
@@ -339,7 +346,12 @@ def cancelled_trains(alerts: Iterable[Alert]) -> dict[str, str | None]:
     like "Inbound train #5319, scheduled to depart ... is canceled ...". Filter
     `alerts` by `is_active()` first so an expired text alert doesn't flag the
     same train number on a later day.
+
+    The text match follows SEPTA's known wording. An alert that names a train
+    and mentions a cancellation but doesn't match is logged as a warning (once
+    per alert) instead of being silently ignored; see unmatched_cancellations().
     """
+    alerts = list(alerts)  # read twice below; a generator would be empty the second time
     trains: dict[str, str | None] = {}
 
     def add(train: str, note: str | None) -> None:
@@ -354,13 +366,40 @@ def cancelled_trains(alerts: Iterable[Alert]) -> dict[str, str | None]:
             for trip_id in alert.trip_ids:
                 if trip := _RAIL_TRIP_RE.match(trip_id):
                     add(trip.group(1), None)
-        # shortcut: matches SEPTA's current wording; a rewording silently stops
-        # flagging these until _CANCELLED_RE is updated.
         if cancelled := _CANCELLED_RE.search(alert.header):
             note = alert.header if cancelled.group("partial") else None
             for train in _TRAIN_NUMBER_RE.findall(alert.header[: cancelled.start()]):
                 add(train, note)
+    for alert in unmatched_cancellations(alerts):
+        if alert.id not in _WARNED_ALERT_IDS:
+            _WARNED_ALERT_IDS.add(alert.id)
+            _LOGGER.warning(
+                "Rail alert %s looks like a train cancellation in wording septa-api "
+                "doesn't recognize, so it isn't flagged: %s",
+                alert.id,
+                alert.header,
+            )
     return trains
+
+
+def unmatched_cancellations(alerts: Iterable[Alert]) -> list[Alert]:
+    """Alerts that name a train and mention a cancellation, but in unrecognized wording.
+
+    These are what `cancelled_trains()` can't read: a sign SEPTA changed how it
+    words cancellations. Not every one is a missed cancellation ("Train #1234
+    replaces canceled train #5678" correctly flags nothing), but each deserves a
+    look and a test case.
+    """
+    return [
+        alert
+        for alert in alerts
+        if _MENTIONS_CANCEL_RE.search(alert.header)
+        and _TRAIN_NUMBER_RE.search(alert.header)
+        and not (
+            (cancelled := _CANCELLED_RE.search(alert.header))
+            and _TRAIN_NUMBER_RE.search(alert.header[: cancelled.start()])
+        )
+    ]
 
 
 def _parse_alerts(body: bytes) -> list[Alert]:

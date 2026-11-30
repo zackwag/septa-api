@@ -1,0 +1,37 @@
+name: Check alert wording
+
+on:
+  schedule:
+    # Hourly through SEPTA's service day (about 6 am to midnight Eastern), since
+    # rail cancellation alerts only live for a few hours.
+    - cron: "7 0-4,10-23 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: check-alert-wording
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check alert wording
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install package
+        run: pip install .
+
+      # Fails when a live alert names a cancelled train in wording the matcher
+      # can't read, so a SEPTA rewording shows up here instead of silently.
+      - name: Check live rail alerts
+        run: python scripts/check_alert_wording.py
