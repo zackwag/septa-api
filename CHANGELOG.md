@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/zackwag/septa-api/compare/v0.4.0...v0.4.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **catalog:** update to SEPTA GTFS v202612200 ([#18](https://github.com/zackwag/septa-api/issues/18)) ([49cac2d](https://github.com/zackwag/septa-api/commit/49cac2d8b5d68875fcabdbe08f09f0eadc019ef5))
+
 ## [0.4.0](https://github.com/zackwag/septa-api/compare/v0.3.0...v0.4.0) (2026-11-30)
 
 
